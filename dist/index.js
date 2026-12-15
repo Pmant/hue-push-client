@@ -26,6 +26,13 @@ class HuePushClient extends EventSource {
      */
     resources(resourceParser = defaultResourceParser) {
         return new Promise((resolve, reject) => {
+            let settled = false;
+            const settle = (fn, val) => {
+                if (!settled) {
+                    settled = true;
+                    fn(val);
+                }
+            };
             https.get({
                 host: this.bridge.ip,
                 port: 443,
@@ -35,21 +42,40 @@ class HuePushClient extends EventSource {
                 rejectUnauthorized: false,
                 headers: { 'hue-application-key': this.bridge.user }
             }, (res) => {
+                if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+                    res.resume();
+                    settle(reject, new Error(`Hue Bridge responded with HTTP ${res.statusCode ?? 'unknown'}`));
+                    return;
+                }
+                res.setEncoding('utf8');
                 let body = '';
                 res.on('data', (chunk) => {
                     body += chunk;
                 });
+                res.on('error', (e) => {
+                    settle(reject, e);
+                });
+                res.on('aborted', () => {
+                    settle(reject, new Error('Hue Bridge response aborted'));
+                });
                 res.on('end', () => {
-                    const result = resourceParser(body);
+                    let result;
+                    try {
+                        result = resourceParser(body);
+                    }
+                    catch (e) {
+                        settle(reject, e instanceof Error ? e : new Error(String(e)));
+                        return;
+                    }
                     if (result instanceof Error) {
-                        reject(result);
+                        settle(reject, result);
                     }
                     else {
-                        resolve(result);
+                        settle(resolve, result);
                     }
                 });
             }).on('error', (e) => {
-                reject(e);
+                settle(reject, e);
             });
         });
     }
@@ -89,16 +115,26 @@ const defaultResourceParser = (resources) => {
  * @returns {Object|SyntaxError}
  */
 const uuidResourceParser = (resources) => {
-    let data;
+    let parsed;
     try {
-        data = JSON.parse(resources).data;
+        parsed = JSON.parse(resources);
     }
     catch (e) {
-        return e instanceof SyntaxError ? e : new Error('unknown error');
+        return e instanceof Error ? e : new Error(String(e));
+    }
+    const data = parsed && parsed.data;
+    if (!Array.isArray(data)) {
+        return new Error('Invalid resources response: data is not an array');
+    }
+    if (data.length === 0 && Array.isArray(parsed.errors) && parsed.errors.length > 0) {
+        const desc = parsed.errors.map((err) => err && err.description).filter(Boolean).join('; ');
+        return new Error(`Hue Bridge returned errors: ${desc || 'unknown error'}`);
     }
     const UUIDs = {};
     for (const uuid of data) {
-        UUIDs[uuid.id] = uuid;
+        if (uuid && typeof uuid.id === 'string' && uuid.id.length > 0 && uuid.id !== '__proto__') {
+            UUIDs[uuid.id] = uuid;
+        }
     }
     return UUIDs;
 };
