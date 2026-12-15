@@ -54,7 +54,13 @@ class HuePushClient extends EventSource {
                         body += chunk;
                     });
                     res.on('end', () => {
-                        const result = resourceParser(body);
+                        let result: any;
+                        try {
+                            result = resourceParser(body);
+                        } catch (e) {
+                            reject(e instanceof Error ? e : new Error(String(e)));
+                            return;
+                        }
                         if (result instanceof Error) {
                             reject(result);
                         } else {
@@ -113,15 +119,21 @@ const defaultResourceParser: ResourceParser = (resources: string): any | Error =
  * @returns {Object|SyntaxError}
  */
 const uuidResourceParser: ResourceParser = (resources: string): { [index: string]: Resource } | Error => {
-    let data: Iterable<Resource>;
+    let data: unknown;
     try {
-        data = JSON.parse(resources).data;
+        const parsed = JSON.parse(resources);
+        data = parsed && parsed.data;
     } catch (e) {
         return e instanceof SyntaxError ? e : new Error('unknown error');
     }
+    if (!Array.isArray(data)) {
+        return new Error('Invalid resources response: data is not an array');
+    }
     const UUIDs: { [index: string]: Resource } = {};
     for (const uuid of data) {
-        UUIDs[uuid.id] = uuid;
+        if (uuid && typeof uuid.id === 'string') {
+            UUIDs[uuid.id] = uuid;
+        }
     }
     return UUIDs;
 }
